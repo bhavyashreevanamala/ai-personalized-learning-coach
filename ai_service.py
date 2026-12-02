@@ -3,8 +3,14 @@ import os
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from pydantic import ValidationError
-from coach import Plan, Quiz
+from typing import Annotated
+
+from pydantic import Field, ValidationError
+from coach import Plan, Quiz, Record
+
+
+class AnswerCheck(Record):
+    answers: list[Annotated[int, Field(ge=-1, le=3)]] = Field(min_length=5, max_length=5)
 
 def generate(schema, instruction, context):
     headers = {"Content-Type": "application/json"}
@@ -42,8 +48,16 @@ def create_plan(profile):
     return plan
 
 def create_quiz(profile, lesson, previous):
-    return generate(Quiz, "Create five distinct multiple-choice questions on this lesson, each with four options and "
+    quiz = generate(Quiz, "Create five distinct multiple-choice questions on this lesson, each with four options and "
                     "one unambiguous answer. correct_index counts from zero. Vary the correct answer position. "
-                    "Explain each answer and suggest a concrete follow-up exercise. Use fresh questions. "
+                    "Make each explanation support the option at correct_index. Suggest a concrete follow-up exercise. "
+                    "Use fresh scenarios and avoid repeating previous question wording. "
                     "Revisit missed concepts from the previous attempt. Increase difficulty after a strong score.",
                     {"learner": profile.model_dump(), "lesson": lesson.model_dump(), "previous_attempt": previous})
+    check = generate(AnswerCheck,
+                     "Solve each question independently, in order. Return each best option's zero-based index. "
+                     "Use -1 if no option is correct or multiple options are correct.",
+                     [{"prompt": question.prompt, "options": question.options} for question in quiz.questions])
+    if check.answers != [question.correct_index for question in quiz.questions]:
+        raise ValueError("The AI produced an uncertain answer key. Generate a new quiz to try again.")
+    return quiz

@@ -48,12 +48,18 @@ class CoachTests(unittest.TestCase):
 
     def test_quiz_prompt_and_scoring(self):
         context = {"score_out_of_five": 2, "missed": ["Trace the loop"]}
-        with patch("ai_service.urlopen", return_value=response(self.quiz.model_dump())) as api:
+        with patch("ai_service.urlopen", side_effect=[response(self.quiz.model_dump()), response({"answers": [1]*5})]) as api:
             quiz = ai_service.create_quiz(self.profile, self.plan.lessons[0], context)
-            self.assertEqual(json.loads(json.loads(api.call_args.args[0].data)["messages"][1]["content"])["previous_attempt"], context)
+            sent = json.loads(api.call_args_list[0].args[0].data)
+            self.assertEqual(json.loads(sent["messages"][1]["content"])["previous_attempt"], context)
         self.assertEqual(score(quiz, [1,0,1,0,0]), 2)
         with self.assertRaises(ValueError):
             score(quiz, [None]*5)
+
+    def test_disputed_answer_key(self):
+        replies = [response(self.quiz.model_dump()), response({"answers": [1, 1, 0, 1, 1]})]
+        with patch("ai_service.urlopen", side_effect=replies), self.assertRaisesRegex(ValueError, "uncertain answer key"):
+            ai_service.create_quiz(self.profile, self.plan.lessons[0], None)
 
     def test_next_action(self):
         self.assertEqual(status(3), "Revise")
