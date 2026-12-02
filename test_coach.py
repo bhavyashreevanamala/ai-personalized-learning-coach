@@ -1,0 +1,77 @@
+import io
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from urllib.error import URLError
+
+import ai_service
+import database
+from coach import Plan, Profile, Quiz, recommendation, score, status
+
+def response(data):
+    return io.BytesIO(json.dumps({"message": {"content": json.dumps(data)}}).encode())
+
+class CoachTests(unittest.TestCase):
+    def setUp(self):
+        self.profile = Profile(subject="Python", goal="Write loops", level="Beginner", days=2, minutes=30)
+        self.plan = Plan(lessons=[dict(topic=t, minutes=25, objective="Trace a short loop",
+                                      activity="Predict its output") for t in ["For loops", "While loops"]])
+        self.quiz = Quiz(questions=[dict(prompt=f"What is {n}+1?", options=[str(n+i) for i in range(4)],
+                                         correct_index=1, explanation="Add one.", practice_tip="Try a larger number.")
+                                    for n in range(5)])
+    def test_missing_fields(self):
+        for name in ["subject", "goal"]:
+            with self.assertRaises(ValueError):
+                Profile(**{**self.profile.model_dump(), name: " "})
+
+    def test_plan_request(self):
+        with patch("ai_service.urlopen", return_value=response(self.plan.model_dump())) as api:
+            self.assertEqual(ai_service.create_plan(self.profile), self.plan)
+            sent = json.loads(api.call_args.args[0].data)
+            self.assertEqual(json.loads(sent["messages"][1]["content"]), self.profile.model_dump())
+
+    def test_invalid_schedule(self):
+        for change in [dict(days=1), dict(minutes=10)]:
+            with self.assertRaises(ValueError):
+                self.plan.check_schedule(self.profile.model_copy(update=change))
+
+    def test_bad_model_data(self):
+        for raw in [b"not json", b"{}", response({"questions":[]}).getvalue()]:
+            with patch("ai_service.urlopen", return_value=io.BytesIO(raw)), self.assertRaises(ValueError):
+                ai_service.create_quiz(self.profile, self.plan.lessons[0], None)
+
+    def test_api_offline(self):
+        with patch("ai_service.urlopen", side_effect=URLError("offline")), self.assertRaisesRegex(ValueError, "reach"):
+            ai_service.create_plan(self.profile)
+
+    def test_quiz_prompt_and_scoring(self):
+        context = {"score_out_of_five": 2, "missed": ["Trace the loop"]}
+        with patch("ai_service.urlopen", return_value=response(self.quiz.model_dump())) as api:
+            quiz = ai_service.create_quiz(self.profile, self.plan.lessons[0], context)
+            self.assertEqual(json.loads(json.loads(api.call_args.args[0].data)["messages"][1]["content"])["previous_attempt"], context)
+        self.assertEqual(score(quiz, [1,0,1,0,0]), 2)
+        with self.assertRaises(ValueError):
+            score(quiz, [None]*5)
+
+    def test_next_action(self):
+        self.assertEqual(status(3), "Revise")
+        self.assertIn("Revise day 1", recommendation(self.plan, {0:2}))
+        self.assertIn("Practise day 2", recommendation(self.plan, {0:4}))
+        self.assertIn("harder", recommendation(self.plan, {0:4,1:5}))
+
+    def test_persistence_and_repeat(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "test.db"
+            with database.connect(path) as db:
+                pid = database.add_plan(db, self.profile, self.plan)
+                for token, choices in [("first",[0]*5), ("first",[0]*5), ("second",[1]*5)]:
+                    database.save_attempt(db, token, pid, 0, self.quiz, choices)
+            with database.connect(path) as db:
+                self.assertEqual(Plan.model_validate_json(db.execute("SELECT plan FROM plans").fetchone()[0]), self.plan)
+                self.assertEqual([(r["points"], r["status"]) for r in database.history(db,pid)],
+                                 [(5, "Completed"), (0, "Revise")])
+
+if __name__ == "__main__":
+    unittest.main()
