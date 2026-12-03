@@ -50,7 +50,7 @@ class CoachTests(unittest.TestCase):
 
     def test_bad_model_data(self):
         for raw in [b"not json", b"{}", response({"questions":[]}).getvalue()]:
-            with patch("ai_service.urlopen", return_value=io.BytesIO(raw)), self.assertRaises(ValueError):
+            with patch("ai_service.urlopen", side_effect=[io.BytesIO(raw), io.BytesIO(raw)]), self.assertRaises(ValueError):
                 ai_service.create_quiz(self.profile, self.plan.lessons[0], None)
 
     def test_api_offline(self):
@@ -68,9 +68,17 @@ class CoachTests(unittest.TestCase):
             score(quiz, [None]*5)
 
     def test_disputed_answer_key(self):
-        replies = [response(self.quiz.model_dump()), response({"answers": [1, 1, 0, 1, 1]})]
-        with patch("ai_service.urlopen", side_effect=replies), self.assertRaisesRegex(ValueError, "uncertain answer key"):
+        replies = [item for _ in range(2) for item in
+                   (response(self.quiz.model_dump()), response({"answers": [1, 1, 0, 1, 1]}))]
+        with patch("ai_service.urlopen", side_effect=replies), self.assertRaisesRegex(ValueError, "after two tries"):
             ai_service.create_quiz(self.profile, self.plan.lessons[0], None)
+
+    def test_quiz_retry_recovers(self):
+        replies = [response(self.quiz.model_dump()), response({"answers": [1, 1, 0, 1, 1]}),
+                   response(self.quiz.model_dump()), response({"answers": [1]*5})]
+        with patch("ai_service.urlopen", side_effect=replies) as api:
+            self.assertEqual(ai_service.create_quiz(self.profile, self.plan.lessons[0], None), self.quiz)
+            self.assertEqual(api.call_count, 4)
 
     def test_next_action(self):
         self.assertEqual(status(3), "Revise")

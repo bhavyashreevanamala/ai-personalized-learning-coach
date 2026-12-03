@@ -12,6 +12,10 @@ from coach import Plan, Quiz, Record
 class AnswerCheck(Record):
     answers: list[Annotated[int, Field(ge=-1, le=3)]] = Field(min_length=5, max_length=5)
 
+
+class InvalidModelResponse(ValueError):
+    pass
+
 def generate(schema, instruction, context, *, response_format=None):
     headers = {"Content-Type": "application/json"}
     key = os.getenv("LLM_API_KEY")
@@ -38,7 +42,7 @@ def generate(schema, instruction, context, *, response_format=None):
     except (URLError, OSError) as exc:
         raise ValueError("Could not reach the model in time. Open Ollama, check the endpoint, then retry.") from exc
     except (KeyError, TypeError, ValidationError, ValueError) as exc:
-        raise ValueError("The model returned an invalid response. Check the configuration and try generating again.") from exc
+        raise InvalidModelResponse("The model returned an invalid response. Try generating again.") from exc
 
 def create_plan(profile):
     response_format = Plan.model_json_schema()
@@ -61,16 +65,27 @@ def create_plan(profile):
     return plan
 
 def create_quiz(profile, lesson, previous):
-    quiz = generate(Quiz, "Create five distinct multiple-choice questions on this lesson, each with four options and "
-                    "one unambiguous answer. correct_index counts from zero. Vary the correct answer position. "
-                    "Make each explanation support the option at correct_index. Suggest a concrete follow-up exercise. "
-                    "Use fresh scenarios and avoid repeating previous question wording. "
-                    "Revisit missed concepts from the previous attempt. Increase difficulty after a strong score.",
-                    {"learner": profile.model_dump(), "lesson": lesson.model_dump(), "previous_attempt": previous})
-    check = generate(AnswerCheck,
-                     "Solve each question independently, in order. Return each best option's zero-based index. "
-                     "Use -1 if no option is correct or multiple options are correct.",
-                     [{"prompt": question.prompt, "options": question.options} for question in quiz.questions])
-    if check.answers != [question.correct_index for question in quiz.questions]:
-        raise ValueError("The AI produced an uncertain answer key. Generate a new quiz to try again.")
-    return quiz
+    context = {"learner": profile.model_dump(), "lesson": lesson.model_dump(), "previous_attempt": previous}
+    instruction = (
+        "Create five distinct multiple-choice questions with four options each and one unambiguous answer. "
+        "Use option indices 0, 1, 2, 3. Make each explanation support the option at correct_index. "
+        "Suggest a concrete follow-up exercise. Revisit missed concepts with fresh questions. "
+        "Increase difficulty after a strong score. For code-output questions, include the complete output in each option."
+    )
+    for attempt in range(2):
+        try:
+            quiz = generate(Quiz, instruction, context)
+            check = generate(
+                AnswerCheck,
+                "Solve all five questions in order. Return the numeric label of the correct option for each. "
+                "Use -1 if no option is correct or multiple options are correct.",
+                [{"question": q.prompt, "options": dict(enumerate(q.options))} for q in quiz.questions],
+            )
+        except InvalidModelResponse:
+            if attempt == 1:
+                raise
+            continue
+        if check.answers == [question.correct_index for question in quiz.questions]:
+            return quiz
+        instruction += " Use fresh examples with clear, short questions. Double-check the option index and explanation."
+    raise ValueError("The AI could not verify the answer key after two tries. Generate a new quiz to try again.")
