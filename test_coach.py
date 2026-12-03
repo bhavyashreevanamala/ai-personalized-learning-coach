@@ -89,6 +89,15 @@ class CoachTests(unittest.TestCase):
         with patch("ai_service.urlopen", side_effect=replies):
             self.assertEqual(ai_service.create_quiz(self.profile, self.plan.lessons[0], None), self.quiz)
 
+    def test_builtin_python_quizzes_after_invalid_responses(self):
+        for topic in ["Loops in Python", "Printing Output"]:
+            lesson = self.plan.lessons[0].model_copy(update={"topic": topic})
+            with self.subTest(topic=topic), patch("ai_service.urlopen", side_effect=[io.BytesIO(b"{}") for _ in range(2)]):
+                quiz = ai_service.create_quiz(self.profile, lesson, None)
+                self.assertEqual(len(quiz.questions), 5)
+                choices = [question.correct_index for question in quiz.questions]
+                self.assertEqual(score(quiz, choices), 5)
+
     def test_next_action(self):
         self.assertEqual(status(3), "Revise")
         self.assertIn("Revise day 1", recommendation(self.plan, {0:2}))

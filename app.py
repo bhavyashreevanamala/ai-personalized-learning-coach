@@ -8,6 +8,7 @@ from dotenv import load_dotenv
 import ai_service
 import database
 from coach import Plan, Profile, Quiz, recommendation, status
+from python_practice import BuiltInQuiz
 
 load_dotenv()
 st.set_page_config(page_title="AI Personalized Learning Coach", page_icon="📘")
@@ -62,10 +63,13 @@ def practice(pid, profile, plan, rows, latest):
     if st.button("Generate new quiz"):
         with st.spinner("Writing five questions for this topic…"):
             quiz = ai_service.create_quiz(profile, plan.lessons[i], context)
-        st.session_state[key] = (uuid4().hex, quiz.model_dump_json())
+        st.session_state[key] = (uuid4().hex, quiz)
     if key in st.session_state:
-        token, raw = st.session_state[key]
-        quiz = Quiz.model_validate_json(raw)
+        token, quiz = st.session_state[key]
+        if isinstance(quiz, str):
+            quiz = Quiz.model_validate_json(quiz)
+        if isinstance(quiz, BuiltInQuiz):
+            st.info("Using built-in Python practice because the AI did not return five usable questions.")
         with st.form(token):
             choices = [st.radio(f"{n+1}. {q.prompt}", range(4), index=None, format_func=q.options.__getitem__,
                                 key=f"{token}_{n}") for n, q in enumerate(quiz.questions)]

@@ -7,6 +7,7 @@ from typing import Annotated
 
 from pydantic import Field, ValidationError
 from coach import Plan, Question, Quiz, Record
+from python_practice import backup_quiz
 
 
 class AnswerCheck(Record):
@@ -77,6 +78,7 @@ def create_quiz(profile, lesson, previous):
         "Increase difficulty after a strong score. For code-output questions, include the complete output in each option."
     )
     verified = {}
+    fallback = backup_quiz(profile.subject, lesson.topic)
     for attempt in range(2):
         try:
             draft = generate(QuizDraft, instruction, {
@@ -90,6 +92,8 @@ def create_quiz(profile, lesson, previous):
             )
         except InvalidModelResponse:
             if attempt == 1:
+                if fallback is not None:
+                    return fallback
                 raise
             continue
         for question, answer in zip(draft.questions, check.answers):
@@ -101,4 +105,6 @@ def create_quiz(profile, lesson, previous):
             " Avoid the already verified questions. Test five different concepts or examples. "
             "Double-check each option index and explanation."
         )
+    if fallback is not None:
+        return fallback
     raise ValueError("The AI could not verify five distinct questions after two tries. Generate a new quiz to try again.")
