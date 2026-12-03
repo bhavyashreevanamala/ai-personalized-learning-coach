@@ -71,10 +71,12 @@ def practice(pid, profile, plan, rows, latest):
         if isinstance(quiz, BuiltInQuiz):
             st.info("Using built-in Python practice because the AI did not return five usable questions.")
         with st.form(token):
-            choices = [st.radio(f"{n+1}. {q.prompt}", range(4), index=None, format_func=q.options.__getitem__,
+            answers = [st.radio(f"{n+1}. {q.prompt}", q.options, index=None,
                                 key=f"{token}_{n}") for n, q in enumerate(quiz.questions)]
             submit = st.form_submit_button("Submit answers")
         if submit:
+            choices = [q.options.index(answer) if answer is not None else None
+                       for q, answer in zip(quiz.questions, answers)]
             with database.connect() as db:
                 database.save_attempt(db, token, pid, i, quiz, choices)
             del st.session_state[key]
