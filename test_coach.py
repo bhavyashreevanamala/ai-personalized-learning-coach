@@ -66,6 +66,22 @@ class CoachTests(unittest.TestCase):
         with patch("ai_service.urlopen", side_effect=URLError("offline")):
             self.assertEqual(len(ai_service.create_quiz(self.profile, lesson, None).questions), 5)
 
+    def test_python_literal_type_questions_use_python_to_check_key(self):
+        examples = [("5", 0), ("'five'", 1), ("True", 2), ("3.14", 3), ("42", 0)]
+        questions = []
+        for literal, correct_index in examples:
+            question = self.quiz.questions[0].model_dump()
+            question.update(
+                prompt=f"What is the data type of the variable x in the following code: x = {literal}?",
+                options=["integer", "string", "boolean", "float"],
+                correct_index=correct_index,
+            )
+            questions.append(question)
+        with patch("ai_service.urlopen", return_value=response({"questions": questions})) as api:
+            quiz = ai_service.create_quiz(self.profile, self.plan.lessons[0], None)
+        self.assertEqual(api.call_count, 1)
+        self.assertEqual([q.correct_index for q in quiz.questions], [index for _, index in examples])
+
     def test_quiz_prompt_and_scoring(self):
         context = {"score_out_of_five": 2, "missed": ["Trace the loop"]}
         with patch("ai_service.urlopen", side_effect=[response(self.quiz.model_dump()), response({"answers": [1]*5})]) as api:

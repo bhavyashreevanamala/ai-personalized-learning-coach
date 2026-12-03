@@ -1,5 +1,7 @@
+import ast
 import json
 import os
+import re
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -24,6 +26,33 @@ class InvalidModelResponse(ValueError):
 
 class ModelUnavailable(ValueError):
     pass
+
+
+def python_literal_answer(question):
+    """Check the key for a simple Python assignment type question without executing code."""
+    match = re.fullmatch(
+        r"What is the data type of the variable (\w+) in the following code: (.+)\?",
+        question.prompt, flags=re.IGNORECASE,
+    )
+    if match is None:
+        return None
+    try:
+        statements = ast.parse(match[2]).body
+    except (SyntaxError, ValueError):
+        return None
+    if len(statements) != 1 or not isinstance(statements[0], ast.Assign):
+        return None
+    assignment = statements[0]
+    if len(assignment.targets) != 1 or not isinstance(assignment.targets[0], ast.Name):
+        return None
+    if assignment.targets[0].id != match[1] or not isinstance(assignment.value, ast.Constant):
+        return None
+    names = {str: {"str", "string"}, int: {"int", "integer"}, float: {"float"}, bool: {"bool", "boolean"}}
+    labels = names.get(type(assignment.value.value))
+    if labels is None:
+        return None
+    matching = [i for i, option in enumerate(question.options) if option.casefold() in labels]
+    return matching[0] if len(matching) == 1 else -1
 
 def generate(schema, instruction, context, *, response_format=None):
     headers = {"Content-Type": "application/json"}
@@ -86,6 +115,12 @@ def create_quiz(profile, lesson, previous):
         "For questions asking learners to choose a program, specify the exact expected output or iteration count. "
         "For example, say 'print the first three multiples of 3' with expected output 3, 6, 9."
     )
+    if profile.subject.casefold() == "python" and "literal" in lesson.topic.casefold():
+        instruction += (
+            " For Python literal type recognition, use the question format "
+            "'What is the data type of the variable x in the following code: x = 5?' "
+            "Choose different assignments with simple constant values appropriate for the lesson."
+        )
     verified = {}
     fallback = backup_quiz(profile.subject, lesson.topic)
     for attempt in range(2):
@@ -93,14 +128,19 @@ def create_quiz(profile, lesson, previous):
             draft = generate(QuizDraft, instruction, {
                 **context, "already_verified": [question.prompt for question in verified.values()],
             })
-            check = generate(
-                AnswerCheck,
-                "Solve all five questions in order. Return the numeric label of the correct option for each. "
-                "Use -1 if no option is correct, more than one option is correct, or the question lacks enough information. "
-                "For Python loops, trace every iteration and check the boundary condition. "
-                "Reject questions that omit the code to trace or leave the required number of outputs unspecified.",
-                [{"question": q.prompt, "options": dict(enumerate(q.options))} for q in draft.questions],
-            )
+            keys = [python_literal_answer(q) if profile.subject.casefold() == "python" else None
+                    for q in draft.questions]
+            if all(key is not None for key in keys):
+                answers = keys
+            else:
+                check = generate(
+                    AnswerCheck,
+                    "Solve all five questions in order. Return the zero-based position of each correct option. "
+                    "Use -1 if there is no unique correct option or the question lacks information. "
+                    "For loops, trace the boundary condition. Reject code-output questions without the required code.",
+                    [{"question": q.prompt, "options": q.options} for q in draft.questions],
+                )
+                answers = [reviewed if key is None else key for key, reviewed in zip(keys, check.answers)]
         except ModelUnavailable:
             if fallback is not None:
                 return fallback
@@ -111,7 +151,7 @@ def create_quiz(profile, lesson, previous):
                     return fallback
                 raise
             continue
-        for question, answer in zip(draft.questions, check.answers):
+        for question, answer in zip(draft.questions, answers):
             if answer == question.correct_index:
                 verified.setdefault(question.prompt.casefold(), question)
         if len(verified) >= 5:
