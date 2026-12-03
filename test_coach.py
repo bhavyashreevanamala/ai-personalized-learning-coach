@@ -77,8 +77,17 @@ class CoachTests(unittest.TestCase):
         replies = [response(self.quiz.model_dump()), response({"answers": [1, 1, 0, 1, 1]}),
                    response(self.quiz.model_dump()), response({"answers": [1]*5})]
         with patch("ai_service.urlopen", side_effect=replies) as api:
-            self.assertEqual(ai_service.create_quiz(self.profile, self.plan.lessons[0], None), self.quiz)
+            quiz = ai_service.create_quiz(self.profile, self.plan.lessons[0], None)
+            self.assertCountEqual([q.prompt for q in quiz.questions], [q.prompt for q in self.quiz.questions])
             self.assertEqual(api.call_count, 4)
+
+    def test_quiz_retry_keeps_verified_unique_questions(self):
+        original = self.quiz.model_dump()
+        duplicate = {"questions": [*original["questions"][:4], original["questions"][0]]}
+        replies = [response(duplicate), response({"answers": [1]*5}),
+                   response(original), response({"answers": [-1, -1, -1, -1, 1]})]
+        with patch("ai_service.urlopen", side_effect=replies):
+            self.assertEqual(ai_service.create_quiz(self.profile, self.plan.lessons[0], None), self.quiz)
 
     def test_next_action(self):
         self.assertEqual(status(3), "Revise")

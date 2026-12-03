@@ -6,11 +6,15 @@ from urllib.request import Request, urlopen
 from typing import Annotated
 
 from pydantic import Field, ValidationError
-from coach import Plan, Quiz, Record
+from coach import Plan, Question, Quiz, Record
 
 
 class AnswerCheck(Record):
     answers: list[Annotated[int, Field(ge=-1, le=3)]] = Field(min_length=5, max_length=5)
+
+
+class QuizDraft(Record):
+    questions: list[Question] = Field(min_length=5, max_length=5)
 
 
 class InvalidModelResponse(ValueError):
@@ -72,20 +76,29 @@ def create_quiz(profile, lesson, previous):
         "Suggest a concrete follow-up exercise. Revisit missed concepts with fresh questions. "
         "Increase difficulty after a strong score. For code-output questions, include the complete output in each option."
     )
+    verified = {}
     for attempt in range(2):
         try:
-            quiz = generate(Quiz, instruction, context)
+            draft = generate(QuizDraft, instruction, {
+                **context, "already_verified": [question.prompt for question in verified.values()],
+            })
             check = generate(
                 AnswerCheck,
                 "Solve all five questions in order. Return the numeric label of the correct option for each. "
                 "Use -1 if no option is correct or multiple options are correct.",
-                [{"question": q.prompt, "options": dict(enumerate(q.options))} for q in quiz.questions],
+                [{"question": q.prompt, "options": dict(enumerate(q.options))} for q in draft.questions],
             )
         except InvalidModelResponse:
             if attempt == 1:
                 raise
             continue
-        if check.answers == [question.correct_index for question in quiz.questions]:
-            return quiz
-        instruction += " Use fresh examples with clear, short questions. Double-check the option index and explanation."
-    raise ValueError("The AI could not verify the answer key after two tries. Generate a new quiz to try again.")
+        for question, answer in zip(draft.questions, check.answers):
+            if answer == question.correct_index:
+                verified.setdefault(question.prompt.casefold(), question)
+        if len(verified) >= 5:
+            return Quiz(questions=list(verified.values())[:5])
+        instruction += (
+            " Avoid the already verified questions. Test five different concepts or examples. "
+            "Double-check each option index and explanation."
+        )
+    raise ValueError("The AI could not verify five distinct questions after two tries. Generate a new quiz to try again.")
