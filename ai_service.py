@@ -81,7 +81,10 @@ def create_quiz(profile, lesson, previous):
         "Create five distinct multiple-choice questions with four options each and one unambiguous answer. "
         "Use option indices 0, 1, 2, 3. Make each explanation support the option at correct_index. "
         "Suggest a concrete follow-up exercise. Revisit missed concepts with fresh questions. "
-        "Increase difficulty after a strong score. For code-output questions, include the complete output in each option."
+        "Increase difficulty after a strong score. Use valid Python syntax for Python examples. "
+        "For code-output questions, include the full runnable snippet in the prompt and the complete output in each option. "
+        "For questions asking learners to choose a program, specify the exact expected output or iteration count. "
+        "For example, say 'print the first three multiples of 3' with expected output 3, 6, 9."
     )
     verified = {}
     fallback = backup_quiz(profile.subject, lesson.topic)
@@ -93,7 +96,9 @@ def create_quiz(profile, lesson, previous):
             check = generate(
                 AnswerCheck,
                 "Solve all five questions in order. Return the numeric label of the correct option for each. "
-                "Use -1 if no option is correct or multiple options are correct.",
+                "Use -1 if no option is correct, more than one option is correct, or the question lacks enough information. "
+                "For Python loops, trace every iteration and check the boundary condition. "
+                "Reject questions that omit the code to trace or leave the required number of outputs unspecified.",
                 [{"question": q.prompt, "options": dict(enumerate(q.options))} for q in draft.questions],
             )
         except ModelUnavailable:
