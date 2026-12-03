@@ -57,6 +57,15 @@ class CoachTests(unittest.TestCase):
         with patch("ai_service.urlopen", side_effect=URLError("offline")), self.assertRaisesRegex(ValueError, "reach"):
             ai_service.create_plan(self.profile)
 
+    def test_plan_retries_invalid_model_response(self):
+        with patch("ai_service.urlopen", side_effect=[io.BytesIO(b"{}"), response(self.plan.model_dump())]):
+            self.assertEqual(ai_service.create_plan(self.profile), self.plan)
+
+    def test_builtin_quiz_when_ollama_is_unavailable(self):
+        lesson = self.plan.lessons[0].model_copy(update={"topic": "Loops in Python"})
+        with patch("ai_service.urlopen", side_effect=URLError("offline")):
+            self.assertEqual(len(ai_service.create_quiz(self.profile, lesson, None).questions), 5)
+
     def test_quiz_prompt_and_scoring(self):
         context = {"score_out_of_five": 2, "missed": ["Trace the loop"]}
         with patch("ai_service.urlopen", side_effect=[response(self.quiz.model_dump()), response({"answers": [1]*5})]) as api:

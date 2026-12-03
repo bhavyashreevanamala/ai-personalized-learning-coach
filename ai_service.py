@@ -21,6 +21,10 @@ class QuizDraft(Record):
 class InvalidModelResponse(ValueError):
     pass
 
+
+class ModelUnavailable(ValueError):
+    pass
+
 def generate(schema, instruction, context, *, response_format=None):
     headers = {"Content-Type": "application/json"}
     key = os.getenv("LLM_API_KEY")
@@ -43,9 +47,9 @@ def generate(schema, instruction, context, *, response_format=None):
             content = json.load(response)["message"]["content"]
         return schema.model_validate_json(content)
     except HTTPError as exc:
-        raise ValueError(f"Model service returned HTTP {exc.code}. Check the model name, endpoint and access, then retry.") from exc
+        raise ModelUnavailable(f"Model service returned HTTP {exc.code}. Check the model name, endpoint and access, then retry.") from exc
     except (URLError, OSError) as exc:
-        raise ValueError("Could not reach the model in time. Open Ollama, check the endpoint, then retry.") from exc
+        raise ModelUnavailable("Could not reach the model in time. Open Ollama, check the endpoint, then retry.") from exc
     except (KeyError, TypeError, ValidationError, ValueError) as exc:
         raise InvalidModelResponse("The model returned an invalid response. Try generating again.") from exc
 
@@ -58,9 +62,11 @@ def create_plan(profile):
         f"Each lesson must take at most {profile.minutes} minutes, including its practice activity. "
         "Match the subject, level and goal. Give each lesson a measurable objective and a concise exercise."
     )
-    plan = generate(Plan, instruction, profile.model_dump(), response_format=response_format)
     try:
+        plan = generate(Plan, instruction, profile.model_dump(), response_format=response_format)
         plan.check_schedule(profile)
+    except ModelUnavailable:
+        raise
     except ValueError:
         plan = generate(
             Plan, instruction + " Count the lessons and check each duration before returning the plan.",
@@ -90,6 +96,10 @@ def create_quiz(profile, lesson, previous):
                 "Use -1 if no option is correct or multiple options are correct.",
                 [{"question": q.prompt, "options": dict(enumerate(q.options))} for q in draft.questions],
             )
+        except ModelUnavailable:
+            if fallback is not None:
+                return fallback
+            raise
         except InvalidModelResponse:
             if attempt == 1:
                 if fallback is not None:
