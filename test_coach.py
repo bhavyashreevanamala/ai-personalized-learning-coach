@@ -37,6 +37,17 @@ class CoachTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.plan.check_schedule(self.profile.model_copy(update=change))
 
+    def test_plan_retries_when_model_ignores_schedule(self):
+        over_budget = self.plan.model_dump()
+        over_budget["lessons"][0]["minutes"] = 31
+        with patch("ai_service.urlopen", side_effect=[response(over_budget), response(self.plan.model_dump())]) as api:
+            self.assertEqual(ai_service.create_plan(self.profile), self.plan)
+            self.assertEqual(api.call_count, 2)
+            schema = json.loads(api.call_args.args[0].data)["format"]
+            lessons = schema["properties"]["lessons"]
+            self.assertEqual((lessons["minItems"], lessons["maxItems"]), (2, 2))
+            self.assertEqual(schema["$defs"]["Lesson"]["properties"]["minutes"]["maximum"], 30)
+
     def test_bad_model_data(self):
         for raw in [b"not json", b"{}", response({"questions":[]}).getvalue()]:
             with patch("ai_service.urlopen", return_value=io.BytesIO(raw)), self.assertRaises(ValueError):
